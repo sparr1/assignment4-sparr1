@@ -1,0 +1,114 @@
+name: Submission Checks
+
+# Validates Assignment 4 submission constraints:
+# - only designated student implementation files are modified
+# - required student controller classes remain in place
+# - student files do not depend on solution-only modules or classes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-modified-files:
+    name: Verify only allowed files were changed
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-classroom[bot]'
+    steps:
+      - name: Checkout student repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check modified files against template
+        shell: bash
+        run: |
+          git remote add template https://github.com/CSCI-1952D-Intelligent-Robotics/Assignment-4.git 2>/dev/null || true
+          git fetch template main --depth=1 --quiet
+          TEMPLATE_REF="template/main"
+
+          ALLOWED_MODIFIED_FILES=(
+            "src/a4/q1/fsm_student.py"
+            "src/a4/q2/bt_student.py"
+          )
+
+          VIOLATIONS=""
+          CHANGED_FILES=$(git diff --name-only --diff-filter=ACDMRT "$TEMPLATE_REF" HEAD)
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+
+            # Ignore classroom and CI metadata files.
+            if [[ "$file" == .github/* ]]; then
+              continue
+            fi
+
+            # Instructor/reference files are not part of the student release.
+            if [[ "$file" == *_instructor*.py ]]; then
+              continue
+            fi
+
+            allowed=false
+            for allowed_file in "${ALLOWED_MODIFIED_FILES[@]}"; do
+              if [[ "$file" == "$allowed_file" ]]; then
+                allowed=true
+                break
+              fi
+            done
+
+            if [[ "$allowed" == false ]]; then
+              VIOLATIONS="$VIOLATIONS  - $file\n"
+            fi
+          done <<< "$CHANGED_FILES"
+
+          if [[ -n "$VIOLATIONS" ]]; then
+            echo "::error::You modified files outside the allowed handout set."
+            echo -e "$VIOLATIONS"
+            exit 1
+          fi
+
+          echo "All modified files are allowed."
+
+  check-student-files:
+    name: Verify student controller files
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-classroom[bot]'
+    steps:
+      - name: Checkout student repo
+        uses: actions/checkout@v4
+
+      - name: Check Q1 and Q2 student files
+        shell: bash
+        run: |
+          Q1_FILE="src/a4/q1/fsm_student.py"
+          Q2_FILE="src/a4/q2/bt_student.py"
+
+          for file in "$Q1_FILE" "$Q2_FILE"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::$file is required and must not be deleted."
+              exit 1
+            fi
+          done
+
+          grep -qE '^[[:space:]]*class[[:space:]]+StudentFSMController[(:]' "$Q1_FILE" || {
+            echo "::error::$Q1_FILE must define StudentFSMController."
+            exit 1
+          }
+
+          grep -qE '^[[:space:]]*class[[:space:]]+StudentBehaviorTreeController[(:]' "$Q2_FILE" || {
+            echo "::error::$Q2_FILE must define StudentBehaviorTreeController."
+            exit 1
+          }
+
+          for file in "$Q1_FILE" "$Q2_FILE"; do
+            echo "=== Checking $file ==="
+
+            if grep -qE '(^|[^A-Za-z0-9_])(_instructor|InstructorFSMController|InstructorBehaviorTreeController)([^A-Za-z0-9_]|$)' "$file"; then
+              echo "::error::$file depends on solution-only code."
+              exit 1
+            fi
+          done
+
+          echo "Student controller files passed all checks."

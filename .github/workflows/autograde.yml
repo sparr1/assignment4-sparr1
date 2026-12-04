@@ -1,0 +1,56 @@
+name: Autograding
+
+# Runs the public Assignment 4 evaluation suites for the student FSM and
+# behavior tree controllers. The workflow calls the same student-facing command
+# students can run locally, and does not import or inspect instructor files.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  autograde:
+    name: "Autograding (Q1 + Q2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.actor != 'github-classroom[bot]'
+
+    steps:
+      - name: Checkout student repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: "Q1 - Finite State Machine"
+        id: q1
+        continue-on-error: true
+        run: timeout 120 python -m a4 test --question q1
+
+      - name: "Q2 - Behavior Tree"
+        id: q2
+        continue-on-error: true
+        run: timeout 180 python -m a4 test --question q2
+
+      - name: Results summary
+        if: always()
+        shell: bash
+        run: |
+          Q1="${{ steps.q1.outcome }}"
+          Q2="${{ steps.q2.outcome }}"
+
+          echo "Q1 - Finite State Machine : $Q1"
+          echo "Q2 - Behavior Tree        : $Q2"
+
+          if [ "$Q1" != "success" ] || [ "$Q2" != "success" ]; then
+            exit 1
+          fi
