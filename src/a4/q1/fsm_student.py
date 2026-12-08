@@ -13,12 +13,12 @@ Start here, then read these support files as needed:
 Run with: python -m a4 eval q1 student
 """
 
+from collections import deque
 from enum import Enum, auto
 
 from a4.core.fsm import FiniteStateController
-from a4.core.household_env import ControllerObservation
-from a4.core.options import OptionCall
-
+from a4.core.household_env import CellCode, ControllerObservation
+from a4.core.options import ChargeAt, GoToGoal, NavigateTo, OptionCall, PickupKey, UnlockDoor
 
 class FSMState(Enum):
     """Example finite-state modes.
@@ -76,4 +76,79 @@ class StudentFSMController(FiniteStateController):
         including: at, goal_reachable, current_door_target, carried_key_id,
         doors[id].matching_key_id, etc. See a4.core.options for option constructors.
         """
-        raise NotImplementedError("Implement your FSM controller in src/a4/q1/fsm_student.py.")
+        if self.state == FSMState.NAVIGATE_TO_CHARGER and observation.at(self.charge_target_id):
+            self.state = FSMState.CHARGE
+            return ChargeAt(self.charge_target_id)
+
+        self.target_door_id = observation.current_door_target
+        if observation.goal_reachable:
+            self.state = FSMState.GO_TO_GOAL
+            target = "goal"
+            position = observation.goal_position
+            option = GoToGoal()
+        else:
+            door = observation.doors[self.target_door_id]
+            self.target_key_id = door.matching_key_id
+            if observation.can_unlock(self.target_door_id):
+                target = self.target_door_id
+                position = door.position
+                if observation.at(target):
+                    self.state = FSMState.UNLOCK_DOOR
+                    option = UnlockDoor(target)
+                else:
+                    self.state = FSMState.NAVIGATE_TO_DOOR
+                    option = NavigateTo(target)
+            else:
+                target = self.target_key_id
+                position = observation.keys[target].position
+                if observation.at(target):
+                    self.state = FSMState.PICKUP_KEY
+                    option = PickupKey(target)
+                else:
+                    self.state = FSMState.NAVIGATE_TO_KEY
+                    option = NavigateTo(target)
+
+        if target == "goal":
+            safe = observation.primitive_distance_to(target) <= observation.battery_level
+        else:
+            safe = observation.can_safely_reach(target, extra_buffer=1)
+        if safe:
+            return option
+
+        distances = self._distances_from_target(observation, position)
+        pads = observation.reachable_charger_distances()
+        candidates = [pad for pad, cost in pads.items() if cost < observation.battery_level]
+        if candidates:
+            pad = min(candidates, key=lambda p: (distances[observation.chargers[p].position],
+                                                  pads[p], p))
+            self.charge_target_id = pad
+            if not observation.at(pad):
+                self.state = FSMState.NAVIGATE_TO_CHARGER
+                return NavigateTo(pad)
+            if observation.battery_level < observation.battery_capacity:
+                self.state = FSMState.CHARGE
+                return ChargeAt(pad)
+        return option
+
+    @staticmethod
+    def _distances_from_target(observation, position):
+        """Walking distance to the target from each reachable pad.
+
+        For a locked door, seeding its cell counts the final adjacent step
+        equally for every candidate pad.
+        """
+        grid = observation.raw_observation["grid"]
+        height, width = grid.shape
+        distance = {position: 0}
+        frontier = deque([position])
+        while frontier:
+            x, y = frontier.popleft()
+            for neighbor in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                nx, ny = neighbor
+                if not (0 <= nx < width and 0 <= ny < height) or neighbor in distance:
+                    continue
+                if grid[ny, nx] in (-1, CellCode.WALL, CellCode.LOCKED_DOOR):
+                    continue
+                distance[neighbor] = distance[x, y] + 1
+                frontier.append(neighbor)
+        return distance
